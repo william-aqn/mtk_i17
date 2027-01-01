@@ -3,7 +3,6 @@
  * File API is shared between MMI and the AT task. Never transport GUI
  * pointers between them or hold a display lock across FS or UART calls. */
 #include "radio.h"
-unsigned local_utc(int zone);
 #include <string.h>
 
 #define SNAP_DELAY 0xbd25

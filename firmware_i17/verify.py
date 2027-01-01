@@ -45,7 +45,6 @@ FILES = (
     "firmware_i17/phonebook.py",
     "firmware_i17/vcard.py",
     "firmware_i17/contacts.py",
-    "firmware_i17/radio.py",
     "firmware_i17/screenshot.py",
     "docs/screenshot.md",
 )

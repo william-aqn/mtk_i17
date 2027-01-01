@@ -3,17 +3,12 @@
 import dataclasses
 import ssl
 import struct
-import tempfile
 import unittest
-from pathlib import Path
-from unittest.mock import patch
 
 from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0
 
 import maxbot_transport as mx
-from firmware_i17 import radio
-from firmware_i17.images import Stop
-from maxbot_build import RADIO_EXECUTE, compile_worker
+from maxbot_build import MAX_CA, RADIO_EXECUTE, compile_worker, radio_roots
 from maxbot_fixture import Loopback
 from tls_fixture import authority
 
@@ -287,45 +282,12 @@ class Streams(unittest.TestCase):
             self.assertEqual(p.opens, [(b"other.invalid", 443)])
             self.assertEqual(p.ready, [])
 
-
-class Card(unittest.TestCase):
-    def test_encoding(self):
-        roots = {k: b"\x30" + bytes(500) for k in radio.PRESETS}
-        data = radio.encode(roots, 180, 4)
-        other = radio.encode(roots, 180, 4)
-        self.assertNotEqual(data, other)
-        self.assertEqual(radio.validate(data), 4)
-        self.assertEqual(radio.validate(data[: -radio.BLOCK] + bytes(radio.BLOCK)), 3)
-        for i in (0, 10, 52, 140, len(data) - 2):
-            bad = bytearray(data)
-            bad[i] ^= 1
-            with self.assertRaises((ValueError, Stop)):
-                radio.validate(bad)
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            radio.publish(root, data, None)
-            radio.publish(root, other, data)
-            with self.assertRaises(Stop):
-                radio.publish(root, data, data)
-            self.assertEqual((root / radio.NAME).read_bytes(), other)
-
-    def test_no_remote_or_credential(self):
-        with patch("socket.getaddrinfo", side_effect=AssertionError):
-            for bad in (
-                "user:token@host.org",
-                "localhost",
-                "192.168.10.1",
-                "x.ru/a",
-                "x.ru:3",
-                mx.HOST,
-            ):
-                with self.assertRaises(Stop):
-                    radio.verified_root(bad)
-        with (
-            patch("socket.getaddrinfo", return_value=[(0, 0, 0, "", ("127.0.0.1", 443))]),
-            self.assertRaises(Stop),
-        ):
-            radio.verified_root("host.invalid")
+    def test_built_in_radio_roots(self):
+        roots = radio_roots()
+        self.assertEqual(len(roots), 4)
+        self.assertEqual(self.worker.count(b"".join(roots)), 1)
+        self.assertNotIn(MAX_CA.read_bytes(), roots)
+        self.assertNotIn("I17TLS.DAT".encode("utf-16le"), self.worker)
 
 
 if __name__ == "__main__":

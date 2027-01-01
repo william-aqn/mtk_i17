@@ -34,15 +34,13 @@ echo    5   Восстановить из копии
 echo(
 echo    6   Контакты
 echo    7   Обновить базу сот
-echo    8   Интернет-радио
-echo    9   Снимок экрана по USB
+echo    8   Снимок экрана по USB
 echo(
 echo    0   Выход
 echo(
-choice /C 1234567890 /N /M "Выберите пункт [0-9] "
-if errorlevel 10 goto done
-if errorlevel 9 goto shot
-if errorlevel 8 goto radio
+choice /C 123456780 /N /M "Выберите пункт [0-8] "
+if errorlevel 9 goto done
+if errorlevel 8 goto shot
 if errorlevel 7 goto cells
 if errorlevel 6 goto contacts
 if errorlevel 5 goto restore
@@ -69,9 +67,6 @@ goto again
 goto again
 :cells
 %py% cells_v315.py
-goto again
-:radio
-%py% -m firmware_i17.radio
 goto again
 :shot
 %device% -m firmware_i17.screenshot
@@ -108,8 +103,6 @@ if errorlevel 1 goto failed
 %py% -m firmware_i17.contacts --check
 if errorlevel 1 goto failed
 %py% cells_v315.py --check
-if errorlevel 1 goto failed
-%py% -m firmware_i17.radio --check
 if errorlevel 1 goto failed
 %device% -m firmware_i17.screenshot --check
 if errorlevel 1 goto failed

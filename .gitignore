@@ -1,9 +1,7 @@
 /private/
 /images/
 *.region
-I17TLS.DAT
-I17RAD?.DAT
-I17MAX?.DAT
+I17*.DAT
 @I17*.DAT
 @I17*.CER
 I17*.TMP

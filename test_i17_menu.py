@@ -49,8 +49,7 @@ class MenuTests(unittest.TestCase):
             5: "-m firmware_i17 restore",
             6: "-m firmware_i17.contacts",
             7: "cells_v315.py",
-            8: "-m firmware_i17.radio",
-            9: "-m firmware_i17.screenshot",
+            8: "-m firmware_i17.screenshot",
         }
         for number, action in actions.items():
             with self.subTest(number=number):
@@ -70,7 +69,6 @@ class MenuTests(unittest.TestCase):
             "-m firmware_i17 restore --check",
             "-m firmware_i17.contacts --check",
             "cells_v315.py --check",
-            "-m firmware_i17.radio --check",
             "-m firmware_i17.screenshot --check",
         ]
         self.assertEqual(self.invoke(b"2x0"), checks)

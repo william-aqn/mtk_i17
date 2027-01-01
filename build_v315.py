@@ -13,7 +13,7 @@ from zipfile import ZipFile, ZipInfo
 
 from inspect_i17 import BACKUP, BASE, EXPECTED, checked_rom
 from maxbot_build import ENTRY as TLS_ENTRY
-from maxbot_build import LCD_ENTRY, RADIO_EXECUTE, RADIO_OPEN, install_worker
+from maxbot_build import LCD_ENTRY, RADIO_CA, RADIO_EXECUTE, RADIO_OPEN, install_worker
 from maxbot_resources import (
     FILTER_END,
     FILTER_START,
@@ -62,7 +62,7 @@ def digest(blob):
     return hashlib.sha256(blob).hexdigest()
 
 
-def compile_app(llvm=DEFAULT_LLVM):
+def compile_app(llvm=DEFAULT_LLVM, *, link_report=None):
     with tempfile.TemporaryDirectory() as work:
 
         def run(tool, *args):
@@ -112,7 +112,10 @@ def compile_app(llvm=DEFAULT_LLVM):
                 obj,
             )
             objects.append(obj)
-        run("ld.lld", "-T", HERE / "native/layout.ld", *objects, "-o", "app.elf")
+        flags = ["-Map=app.map"] if link_report is not None else []
+        run("ld.lld", "-T", HERE / "native/layout.ld", *flags, *objects, "-o", "app.elf")
+        if link_report is not None:
+            link_report((Path(work) / "app.map").read_text(encoding="utf-8"))
         run("llvm-objcopy", "-O", "binary", "--only-section=.app", "app.elf", "app.raw")
         code = (Path(work) / "app.raw").read_bytes()
         run("llvm-objcopy", "-O", "binary", "--only-section=.extra", "app.elf", "extra.raw")
@@ -397,7 +400,10 @@ def assemble(llvm=DEFAULT_LLVM, policy=None):
                 "https://nashe1.hostingradio.ru/rock-64.mp3",
             ],
             "nominal_kbps": [32, 64],
-            "card": "I17TLS.DAT",
+            "requires_pc": False,
+            "storage": "internal",
+            "default_utc_hours": 3,
+            "ca_sha256": RADIO_CA,
             "downgrade": False,
             "formats": ["MP3", "AAC-ADTS"],
             "limit_bytes": 32 * 1024 * 1024,

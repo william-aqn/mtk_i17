@@ -11,7 +11,6 @@
 #define RADIO_GROUP 0xbd20
 #define RADIO_MAGIC 0x3176524du
 #define RADIO_TIMER 0xbd21
-#define RADIO_FILE "I17TLS.DAT"
 #define RADIO_SEED 4096
 #define RADIO_STACK 16384
 typedef uint16_t u16;
@@ -41,7 +40,7 @@ enum {
     RADIO_FORMAT,
     RADIO_BUSY,
     RADIO_PROFILE,
-    RADIO_CARD,
+    RADIO_STORAGE,
     RADIO_STALL
 };
 enum { RADIO_MP3 = 5, RADIO_AAC = 6 };
@@ -51,7 +50,10 @@ struct station {
     u8 reserved;
 };
 struct catalog {
-    u32 magic, revision, count;
+    u32 magic, revision;
+    u8 count, volume;
+    signed char zone;
+    u8 reserved;
     struct station item[RADIO_LIMIT];
     u32 check;
 };
@@ -68,17 +70,18 @@ struct endpoint {
 };
 struct radio_trust {
     u8 root[4096];
-    u32 mark, check;
     u8 random[RADIO_SEED];
     unsigned taken;
 };
-int radio_prepare(struct radio_trust *, struct mx_port *, const char *);
+unsigned local_utc(int zone);
+void radio_roots(struct mx_port *);
+int radio_prepare(void *, struct mx_port *, struct radio_trust *, int);
 struct player;
 struct radio_view {
     u32 magic, sequence;
     struct player *player;
     u16 choice, editor, field, index;
-    u8 english, count, sim, unsaved, volume, plain, playing, interrupted;
+    u8 english, count, sim, unsaved, settings_changed, plain, playing, interrupted;
     struct catalog stations;
     struct station draft;
     u16 input[RADIO_URL + 1], output[161];

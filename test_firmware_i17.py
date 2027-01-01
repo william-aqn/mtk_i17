@@ -14,7 +14,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-from zipfile import ZipFile
 
 from firmware_i17 import images as im
 from firmware_i17.images import Cancelled, Stop, from_snapshot, sha
@@ -576,21 +575,6 @@ class Flows(unittest.TestCase):
         self.svc.run("restore")
         self.check_success(self.factory, self.custom)
 
-    def test_previous_revision_restores_but_is_not_an_install_candidate(self):
-        self.previous_revision(im.LEGACY_SHA)
-
-    def test_on_device_filter_revision_before_administrators_restores_only(self):
-        self.previous_revision(im.FILTER_SHA)
-
-    def test_previous_admin_revision_restores_only(self):
-        self.previous_revision(im.ADMIN_SHA)
-
-    def test_previous_sd_revision_restores_only(self):
-        self.previous_revision(im.SD_SHA)
-
-    def test_previous_school_revision_restores_only(self):
-        self.previous_revision(im.SCHOOL_SHA)
-
     def test_entropy_is_local_and_checked(self):
         current = from_snapshot(self.factory)
         a, b = [im.personalize(self.app, current) for _ in range(2)]
@@ -608,41 +592,6 @@ class Flows(unittest.TestCase):
             self.assertRaises(Stop),
         ):
             im.personalize(self.app, current)
-
-    def previous_revision(self, revision):
-        from build_v315 import OUT, policy_table
-
-        # Use the known previous application as a fixture in synthetic flash.
-        # The actual service never accepts an archive as a flash input.
-        archive = OUT / (revision[:16] + ".zip")
-        if not archive.is_file():
-            self.skipTest("Previous offline fixture unavailable")
-        with ZipFile(archive) as source:
-            region = source.read("application.region")
-        self.assertEqual(sha(region), revision)
-        old = self.factory[: im.FIRST] + region + self.factory[im.END :]
-        previous = from_snapshot(old)
-        self.assertEqual(previous.code_sha, revision)
-        self.assertEqual(previous.legacy, revision == im.LEGACY_SHA)
-        self.assertEqual(previous.before_admin, revision == im.FILTER_SHA)
-        self.assertEqual(from_snapshot(self.custom).code_sha, im.CUSTOM_SHA)
-        self.assertIn("microSD", self.app.label)
-        self.assertIn("на телефоне", self.app.label)
-        self.library.save(flipped(old, im.DATA))
-        self.start_clients(memory=self.custom, answers=("1", "483017"))
-        self.svc.run("restore")
-        self.check_success(self.custom, old)
-        build = SimpleNamespace(
-            rom=old[: im.END],
-            symbols={"v315_permissions": im.BASE + im.FIRST + im.POLICY},
-            manifest={},
-        )
-        with (
-            patch("build_v315.read_policy", return_value=policy_table()),
-            patch("build_v315.assemble", return_value=build),
-            self.assertRaises(Stop),
-        ):
-            im.prepare()
 
     def test_write_failures_or_missing_verification_never_report_success(self):
         for fault, after in [

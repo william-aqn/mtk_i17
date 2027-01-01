@@ -46,6 +46,12 @@ static void back(void)
         return;
     if (s->player)
         radio_stop(s);
+    if (s->settings_changed && SCREEN() == GUIDE) {
+        s->settings_changed = 0;
+        s->unsaved = !radio_save(&s->stations);
+        if (s->unsaved)
+            POP(T("До выхода. Нет места", "Session only. Check space"));
+    }
     LEAVE();
 }
 static u16 *append(u16 *p, text q)
@@ -104,11 +110,24 @@ static void render(struct radio_view *s, unsigned id, void *history)
     } else if (id == GUIDE) {
         title = T("Настройки", "Settings");
         u16 *p = append(s->output, T("Громкость ", "Volume "));
-        *p++ = '0' + s->volume;
+        *p++ = '0' + c->volume;
         *p = 0;
         s->rows[n++] = s->output;
         s->rows[n++] = T("Вернуть станции", "Restore defaults");
         s->rows[n++] = T("О радио", "Radio help");
+        u16 *zone = s->output + 32;
+        p = append(zone, T("Часы UTC ", "Time UTC "));
+        int h = c->zone;
+        *p++ = h < 0 ? '-' : '+';
+        if (h < 0)
+            h = -h;
+        if (h >= 10) {
+            *p++ = '1';
+            h -= 10;
+        }
+        *p++ = '0' + h;
+        *p = 0;
+        s->rows[n++] = zone;
     } else {
         title = id == RESET ? T("Сбросить список?", "Reset stations?")
                             : T("Удалить станцию?", "Delete station?");
@@ -152,9 +171,13 @@ void radio_report(struct radio_view *s, int rc)
         msg = T("Проверьте SIM и APN", "Check SIM and APN");
     if (rc == MX_TIME)
         msg = T("Проверьте часы", "Check the clock");
-    if (rc == RADIO_CARD || rc == MX_RNG || rc == MX_TRUST)
-        msg = T("HTTPS: I17TLS.DAT", "HTTPS: I17TLS.DAT");
-    if (rc == MX_PEER || rc == MX_TLS)
+    if (rc == RADIO_STORAGE)
+        msg = T("Проверьте память", "Check phone storage");
+    if (rc == MX_RNG)
+        msg = T("Проверьте установку", "Check installation");
+    if (rc == MX_TRUST || rc == MX_PEER)
+        msg = T("Проверьте часы и сертификат", "Check clock and certificate");
+    if (rc == MX_TLS)
         msg = T("Ошибка TLS", "TLS error");
     if (rc == MX_LIMIT)
         msg = T("Лимит данных", "Data limit");
@@ -186,7 +209,7 @@ static void editor(struct radio_view *s, unsigned field)
 static void commit(struct radio_view *s)
 {
     s->unsaved = !radio_save(&s->stations);
-    text msg = s->unsaved ? T("До выхода. Проверьте карту", "Session only. Check SD")
+    text msg = s->unsaved ? T("До выхода. Проверьте память", "Session only. Check space")
                           : T("Сохранено", "Saved");
     LEAVE();
     LEAVE();
@@ -245,21 +268,25 @@ static void choose(void)
             c->item[s->index] = *st;
             s->unsaved = !radio_save(c);
             LEAVE();
-            POP(s->unsaved ? T("До выхода. Проверьте карту", "Session only. Check SD")
+            POP(s->unsaved ? T("До выхода. Проверьте память", "Session only. Check space")
                            : T("Сохранено", "Saved"));
         } else {
             c->item[s->index] = *st;
             commit(s);
         }
     } else if (id == GUIDE) {
-        if (!i) {
-            s->volume = s->volume >= 5 ? 1 : s->volume + 1;
+        if (i == 0 || i == 3) {
+            if (i == 0)
+                c->volume = c->volume >= 5 ? 1 : c->volume + 1;
+            else
+                c->zone = c->zone == 14 ? -12 : c->zone + 1;
+            s->settings_changed = 1;
             render(s, GUIDE, 0);
         } else if (i == 1)
             enter(s, RESET);
         else
-            POP(T("MP3/AAC. Трафик по тарифу. Список на microSD.",
-                  "MP3/AAC. Data charges apply. List on SD."));
+            POP(T("MP3/AAC. Трафик по тарифу. Проверьте часы.",
+                  "MP3/AAC. Data charges apply. Check clock."));
     } else if (id == RESET || id == REMOVE) {
         if (!i) {
             back();
@@ -267,7 +294,12 @@ static void choose(void)
         }
         if (id == RESET) {
             u32 rev = c->revision, sum = c->check;
+            u8 volume = c->volume;
+            int zone = c->zone;
             radio_defaults(c);
+            c->zone = zone;
+            c->volume = volume;
+            s->settings_changed = 0;
             c->revision = rev;
             c->check = sum;
         } else if (s->index < c->count) {
@@ -363,7 +395,6 @@ void radio_enter(void)
     }
     memset(s, 0, sizeof(*s));
     s->magic = RADIO_MAGIC;
-    s->volume = 2;
     text label = MMI(0x12c2f0, text, unsigned)(0x912b);
     s->english = label && *label == 'W';
     radio_load(&s->stations);

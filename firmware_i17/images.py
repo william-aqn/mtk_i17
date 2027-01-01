@@ -37,12 +37,7 @@ BOOT_SHA = "109c412ab9370d02701dd1160c7da51104be1a9a4e63e0b81067365313b66f83"
 FACTORY_SHA = "5b08e26d606f96e6e4ea332cdd1d1092118cc2ef865e37f5b40aa3c6b99e801f"
 # Normalized hash of the reviewed V315 code and resources. Current installation
 # may also contain a fresh, checksummed randomness record. No bot secrets here.
-LEGACY_SHA = "017d232ad305ff276d804d6a4e20c6329f6463b87f2d9edc07f23f63223f5f7d"
-FILTER_SHA = "f30ee80a728d09db39d73b8ceeeae8511057a4e555af504c1a0829cf9a29b671"
-ADMIN_SHA = "7851dde67fe4af8914a320b200aa7db1859414188bf41e05aef309562a82d12b"
-SD_SHA = "58fbcebf57f64d3c92c693e0fff3468a90363076f11cbe2102967f2281e6e959"
-SCHOOL_SHA = "5f29e380266dd5dfcbd6f1ba17d5e416a33832bbc06a389120744627ac082943"
-CUSTOM_SHA = "501abb923a7423ec1eb1d9e6fc4243d1da582e43f79c9640a3b71ab3d6f8e0cd"
+CUSTOM_SHA = "4b91943571cee8cd8a35689eacc8e481fcddd9ee8f1adcc9e940820a2467d873"
 BOOTSTRAP = 0x10AF10 - FIRST
 BOOTSTRAP_SIZE = 80
 POLICY = 0xD02B4 - FIRST
@@ -100,14 +95,6 @@ class Application:
         return self.code_sha == FACTORY_SHA
 
     @property
-    def legacy(self):
-        return self.code_sha == LEGACY_SHA
-
-    @property
-    def before_admin(self):
-        return self.code_sha == FILTER_SHA
-
-    @property
     def digest(self):
         return sha(self.data)
 
@@ -115,26 +102,14 @@ class Application:
     def label(self):
         if self.factory:
             return "заводская V315"
-        if self.before_admin:
-            return f"прежняя V315 с фильтром на телефоне без администраторов, номеров в шаблоне {self.numbers}"
-        if self.code_sha == ADMIN_SHA:
-            return f"прежняя V315 с администраторами и встроенной базой сот, номеров в шаблоне {self.numbers}"
-        if self.code_sha == SCHOOL_SHA:
-            return "прежняя V315 с расписанием и радио без прямого подключения MAX"
-        if self.code_sha == SD_SHA:
-            return f"прежняя V315 с базой на microSD без переноса контактов, номеров в шаблоне {self.numbers}"
-        if not self.legacy:
-            return f"экспериментальная V315 с администраторами, настройка на телефоне, база сот на microSD, номеров в шаблоне {self.numbers}"
-        return "прежняя V315 с фиксированным списком, " + (
-            f"номеров в списке {self.numbers}" if self.numbers else "белый список выключен"
-        )
+        return f"экспериментальная V315 с МАКС БОТ и встроенным радио, номеров в шаблоне {self.numbers}"
 
     def sections(self):
         return tuple(self.data[start - FIRST : end - FIRST] for start, end, _ in LAYOUT)
 
 
 def identify(app: bytes) -> Application:
-    """Keep the original and known earlier revisions available for restoration."""
+    """Accept only factory V315 and this build, including its validated install record."""
     require(isinstance(app, bytes) and len(app) == END - FIRST, "Неверная длина приложения V315.")
     for start, end, kind in LAYOUT:
         pos = start - FIRST
@@ -157,18 +132,11 @@ def identify(app: bytes) -> Application:
         return Application(app, FACTORY_SHA, 0)
     count = validate_policy(app[POLICY : POLICY + POLICY_SIZE])
     normalized = app[:POLICY] + bytes(POLICY_SIZE) + app[POLICY + POLICY_SIZE :]
-    version = sha(normalized)
-    old = (SCHOOL_SHA, SD_SHA, ADMIN_SHA, FILTER_SHA, LEGACY_SHA)
-    if version != CUSTOM_SHA and version not in old:
-        record = normalized[BOOTSTRAP : BOOTSTRAP + BOOTSTRAP_SIZE]
+    record = normalized[BOOTSTRAP : BOOTSTRAP + BOOTSTRAP_SIZE]
+    if any(record):
         require(record == seed_record(record[:48]), "Повреждён блок начальных случайных данных.")
-        version = sha(without_seed(normalized))
-        require(version == CUSTOM_SHA, "Неизвестный или изменённый код V315.")
-    require(
-        version in (CUSTOM_SHA, *old),
-        "Неизвестный или изменённый код V315.",
-    )
-    return Application(app, version, count)
+    require(sha(without_seed(normalized)) == CUSTOM_SHA, "Неизвестный или изменённый код V315.")
+    return Application(app, CUSTOM_SHA, count)
 
 
 def seed_record(seed: bytes) -> bytes:
@@ -191,7 +159,7 @@ def personalize(template: Application, current: Application) -> Application:
         require(saved == seed_record(saved[:48]), "Повреждены индивидуальные данные подключения.")
         if without_seed(current.data) == template.data:
             return current
-        # Policy changes must not invalidate an existing microSD pairing.
+        # Policy changes must preserve the MAX pairing.
         seed = saved
     else:
         seed = seed_record(token_bytes(48))
@@ -298,6 +266,8 @@ def prepare():
         and build.manifest["quiet_hours"]["profile"] == 2
         and build.manifest["quiet_hours"]["days"] == 31
         and build.manifest["radio"]["capacity"] == 10
+        and build.manifest["radio"]["storage"] == "internal"
+        and build.manifest["radio"]["requires_pc"] is False
         and build.manifest["radio"]["downgrade"] is False
         and build.manifest["phonebook"]["import"] == "IMPORT.VCF"
         and build.manifest["phonebook"]["storage"] == "microSD"

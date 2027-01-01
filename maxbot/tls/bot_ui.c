@@ -86,7 +86,6 @@ static text result(int rc)
     case BOT_ROOT:
         return u"Нужен I17MAX.CER";
     case BOT_NO_CARD:
-    case RADIO_CARD:
         return u"Вставьте карту памяти";
     case BOT_CHANGED:
         return u"Другая запись MAX";

@@ -10,7 +10,6 @@
 #include <string.h>
 
 #define ALG PSA_ALG_HMAC(PSA_ALG_SHA_256)
-#define INITIAL ((const u8 *)0x1010af10u)
 static const u16 paths[2][16] = {u"Z:\\@I17M0.DAT", u"Z:\\@I17M1.DAT"};
 
 _Static_assert(sizeof(struct link) == 124 && sizeof(struct local) == 232 &&
@@ -42,20 +41,23 @@ static int key_start(psa_key_id_t *id, const u8 *data, int mac)
     psa_reset_key_attributes(&a);
     return rc == PSA_SUCCESS;
 }
-static int authenticate(struct local *s, int save)
+/* Each record has a distinct magic and a trailing HMAC-SHA-256. */
+int handset_tag(void *record, unsigned len, int save)
 {
     psa_key_id_t key = 0;
     if (!key_start(&key, INITIAL, 1))
         return 0;
     size_t n = 0;
-    const u8 *raw = (const u8 *)s;
-    const unsigned len = offsetof(struct local, tag);
-    int ok = save
-                 ? psa_mac_compute(key, ALG, raw, len, s->tag, sizeof(s->tag), &n) == PSA_SUCCESS &&
-                       n == sizeof(s->tag)
-                 : psa_mac_verify(key, ALG, raw, len, s->tag, sizeof(s->tag)) == PSA_SUCCESS;
+    u8 *raw = record;
+    u8 *tag = raw + len;
+    int ok = save ? psa_mac_compute(key, ALG, raw, len, tag, 32, &n) == PSA_SUCCESS && n == 32
+                  : psa_mac_verify(key, ALG, raw, len, tag, 32) == PSA_SUCCESS;
     psa_destroy_key(key);
     return ok;
+}
+static int authenticate(struct local *s, int save)
+{
+    return handset_tag(s, offsetof(struct local, tag), save);
 }
 static int load(unsigned i, struct local *s)
 {
@@ -87,10 +89,14 @@ static int store(struct local *s)
     return ok;
 }
 
+int handset_ready(void)
+{
+    return nonzero(INITIAL, 48) &&
+           psa_hash_compare(PSA_ALG_SHA_256, INITIAL, 48, INITIAL + 48, 32) == PSA_SUCCESS;
+}
 static int begin(struct mobile *m)
 {
-    if (!nonzero(INITIAL, 48) ||
-        psa_hash_compare(PSA_ALG_SHA_256, INITIAL, 48, INITIAL + 48, 32) != PSA_SUCCESS)
+    if (!handset_ready())
         return BOT_SEED;
     struct local other;
     int a = load(0, &m->disk), b = load(1, &other);
@@ -274,16 +280,9 @@ static int root(struct mobile *m, struct mx_port *p)
 /* Advance both copies before exposing any output. The installed seed is
  * random per phone. UTC personalizes the stream across restores but is not
  * used as entropy. A public/unpersonalized template cannot authorize TLS. */
-static int reserve(struct mobile *m, struct mx_port *p)
+int handset_random(struct radio_trust *t, u8 *seed, u32 revision, u32 purpose, u32 utc,
+                   struct setup *pair)
 {
-    struct radio_trust *t = m->trust;
-    struct link *link = &m->disk.link;
-    p->utc = local_utc(m->zone * 60);
-    if (!p->utc)
-        return MX_TIME;
-    int rc = root(m, p);
-    if (rc)
-        return rc;
     mbedtls_hmac_drbg_context gen;
     mbedtls_hmac_drbg_init(&gen);
     const mbedtls_md_info_t *md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
@@ -291,25 +290,36 @@ static int reserve(struct mobile *m, struct mx_port *p)
         u8 seed[48];
         u32 utc, revision, purpose;
     } source;
-    memcpy(source.seed, nonzero(link->seed, 48) ? link->seed : INITIAL, 48);
-    source.utc = p->utc;
-    source.revision = m->disk.revision;
-    source.purpose = BOT_MAGIC;
+    memcpy(source.seed, nonzero(seed, 48) ? seed : INITIAL, 48);
+    source.utc = utc;
+    source.revision = revision;
+    source.purpose = purpose;
     int ok = md && nonzero(source.seed, 48) &&
              !mbedtls_hmac_drbg_seed_buf(&gen, md, (u8 *)&source, sizeof(source)) &&
-             !mbedtls_hmac_drbg_random(&gen, link->seed, sizeof(link->seed));
+             !mbedtls_hmac_drbg_random(&gen, seed, 48);
     mx_clear(&source, sizeof(source));
-    if (ok && m->op == MX_DISCOVER)
-        ok = !mbedtls_hmac_drbg_random(&gen, m->setup.key, 32) &&
-             !mbedtls_hmac_drbg_random(&gen, m->setup.pending.iv, 12);
+    if (ok && pair)
+        ok = !mbedtls_hmac_drbg_random(&gen, pair->key, 32) &&
+             !mbedtls_hmac_drbg_random(&gen, pair->pending.iv, 12);
     for (unsigned i = 0; ok && i < RADIO_SEED; i += 1024)
         ok = !mbedtls_hmac_drbg_random(&gen, t->random + i, 1024);
     mbedtls_hmac_drbg_free(&gen);
-    if (!ok)
+    return ok;
+}
+static int reserve(struct mobile *m, struct mx_port *p)
+{
+    p->utc = local_utc(m->zone * 60);
+    if (!p->utc)
+        return MX_TIME;
+    int rc = root(m, p);
+    if (rc)
+        return rc;
+    if (!handset_random(m->trust, m->disk.link.seed, m->disk.revision, BOT_MAGIC, p->utc,
+                        m->op == MX_DISCOVER ? &m->setup : 0))
         return MX_RNG;
     if (!store(&m->disk) || !store(&m->disk))
         return BOT_STATE;
-    t->taken = 0;
+    m->trust->taken = 0;
     return MX_OK;
 }
 

@@ -1,7 +1,7 @@
 """V315 radio through the original multimedia shortcut on ARM926.
 
 Use stock CBM, socket, MMI event and media buffer code. Only synthetic
-contacts-free RAM, memory card, TCP/IP responses, media task and buttons.
+contacts-free RAM, local files, TCP/IP responses, media task and buttons.
 """
 
 import datetime
@@ -20,8 +20,8 @@ from unicorn.arm_const import (
 import test_v315_soc as v
 from access_fixture import CLOSE, OPEN, READ, SEEK, SIZE, WRITE
 from build_v315 import assemble, policy_table
-from firmware_i17 import radio
-from maxbot_build import RADIO_OPEN
+from firmware_i17.images import seed_record
+from maxbot_build import RADIO_EXECUTE, RADIO_OPEN, radio_roots
 from maxbot_resources import check
 from test_radio_stream import AAC, MP3, Station, response
 from tls_fixture import authority
@@ -33,7 +33,10 @@ PROFILE = 0xF01309F8
 SLOTS = 0xF00D94AC
 PROFILES = 0xF019E9E0
 CBM = 0xF00C8338
-LIST0, LIST1, TLS = (f"E:\\{s}" for s in ("I17RAD0.DAT", "I17RAD1.DAT", "I17TLS.DAT"))
+LIST0, LIST1 = (f"Z:\\@I17R{i}.DAT" for i in range(2))
+SESSIONS = tuple(f"Z:\\@I17T{i}.DAT" for i in range(2))
+PRESETS = ("gpm.hostingradio.ru", "nashe1.hostingradio.ru")
+BOOT = v.ROM + 0x10AF10
 HEAP = 0x71000000
 FILE_FUNCS = (SEEK, OPEN, SIZE, READ, WRITE, CLOSE)
 CLOCK = datetime.datetime(2027, 1, 4, 9, 10, 11, tzinfo=datetime.UTC)
@@ -46,7 +49,7 @@ def write32(cpu, addr, value):
 class Player(v.Lab):
     GROUP, TIMER = GID, 0xBD21
     FIRST, LAST = HOME, GUIDE
-    PATHS, PRIVATE_FILE = (LIST0, LIST1, TLS), TLS
+    PATHS, PRIVATE_FILE = (LIST0, LIST1, *SESSIONS), None
 
     def __init__(self, build, files=None, card=True, english=False):
         self.stack = []
@@ -59,6 +62,7 @@ class Player(v.Lab):
         self.short = False
         self.last = 0
         self.stop_count = 0
+        self.sd_checks = 0
         self.card = card
         self.ui_lang = english
         self.files = files if files is not None else {}
@@ -109,6 +113,7 @@ class Player(v.Lab):
         self.launch_menu(build)
 
     def launch_menu(self, build):
+        self.cpu.mem_write(BOOT, seed_record(bytes(range(48))))
         self.call(v.UI + 0x189D40)
         check(self.ok == RADIO_OPEN, "V315 radio button")
         self.call(self.ok)
@@ -155,7 +160,7 @@ class Player(v.Lab):
         cpu = self.cpu
         if pc == OPEN:
             path = self.read(a)
-            check(self.fd is None and path in self.PATHS, "private SD files")
+            check(self.fd is None and path in self.PATHS, "expected file paths")
             if path == self.PRIVATE_FILE:
                 check(b in (0, 0x100), "TLS flags")
             else:
@@ -219,6 +224,7 @@ class Player(v.Lab):
         if pc in FILE_FUNCS:
             res = self.disk(pc, a, b, c, d)
         elif pc == v.ROM + 0x5E00C:
+            self.sd_checks += 1
             check((a, b, c) == (16, 1, 1), "SD selector")
             res = ord("E") if self.card else -1
         elif pc == v.ROM + 0x444BC:
@@ -499,7 +505,7 @@ class Radio(unittest.TestCase):
         return Player(self.build, **kwargs)
 
     def test_list(self):
-        p = self.app()
+        p = self.app(card=False)
         self.assertEqual(p.rows, ["Детское радио", "ROCK FM, Москва", "+ Станция", "Настройки"])
         self.assertEqual(p.titles[-1], "Интернет-радио")
         self.assertEqual(p.slots, (2, 2))
@@ -518,7 +524,8 @@ class Radio(unittest.TestCase):
         self.assertEqual(len(p.files[LIST0]), 1496)
         p.back()
         self.assertFalse(p.used)
-        q = self.app(files=p.files)
+        self.assertEqual(p.sd_checks, 0)
+        q = self.app(files=p.files, card=False)
         self.assertEqual(q.rows[2], "Новости")
         q.choose(2, 2, 1)
         self.assertEqual(q.rows[2], "+ Станция")
@@ -559,22 +566,38 @@ class Radio(unittest.TestCase):
         p.back()
         self.assertFalse(p.used)
 
+    def trust_fixture(self, p, root):
+        # Only the loopback fixture owns this disposable CA. Inspect the
+        # on-device selection before supplying the fixture's test anchor.
+        def observe(cpu, pc, size, user):
+            port = cpu.reg_read(v.REGS[1])
+            ptr, n = struct.unpack("<II", cpu.mem_read(port + 12, 8))
+            self.assertEqual(cpu.mem_read(ptr, n), b"".join(radio_roots()))
+            self.assertEqual(cpu.mem_read(port + 20, 8), bytes(8))
+            if root is not None:
+                addr = HEAP + 240 * 1024
+                cpu.mem_write(addr, root)
+                cpu.mem_write(port + 12, struct.pack("<II", addr, len(root)))
+
+        p.cpu.hook_add(UC_HOOK_CODE, observe, begin=RADIO_EXECUTE - 1, end=RADIO_EXECUTE - 1)
+
     def test_https(self):
         for slot, ver in ((0, 6), (1, 5)):
-            host = radio.PRESETS[slot]
+            host = PRESETS[slot]
             with authority(san="DNS:" + host) as (issue, client, _):
                 ctx, _ = issue(2)
                 root = client.get_ca_certs(binary_form=True)[0]
                 body = AAC * 125 if slot == 0 else MP3 * 64
                 stream = Station(ctx, response(body, b"audio/aac" if slot == 0 else b"audio/mpeg"))
-                card = radio.encode({host: root}, 180, 2)
-                p = self.app(files={TLS: card})
+                p = self.app(card=False)
+                self.trust_fixture(p, root)
                 p.wall = datetime.datetime.now(datetime.UTC) + datetime.timedelta(hours=3)
                 p.choose(slot, 0, 1)
                 self.assertEqual(p.screen, PLAY, p.notice)
-                self.assertEqual(radio.validate(p.files[TLS]), 1)
-                self.assertEqual(p.files[TLS][-2 * radio.BLOCK : -radio.BLOCK], bytes(radio.BLOCK))
                 p.tick()
+                self.assertEqual(set(p.files), set(SESSIONS))
+                self.assertTrue(all(len(r) == 96 for r in p.files.values()))
+                self.assertEqual(p.sd_checks, 0)
                 p.dns()
                 p.tick()
                 p.connected(443)
@@ -592,29 +615,121 @@ class Radio(unittest.TestCase):
                 self.assertLess(p.peak, 150000)
 
     def test_no_downgrade(self):
-        card = radio.encode({radio.PRESETS[0]: b"\x30" + bytes(500)}, 180, 1)
-        for files in (
-            {},
-            {TLS: b"bad"},
-            {TLS: card[:-1]},
-            {TLS: card[: -radio.BLOCK] + bytes(radio.BLOCK)},
-        ):
-            p = self.app(files=files)
+        # Actual built-in trust store. The private test CA is not in it.
+        with authority(san="DNS:" + PRESETS[0]) as (issue, _client, _):
+            ctx, _ = issue(2)
+            server = Station(ctx, response(AAC * 4, b"audio/aac"))
+            p = self.app(card=False)
+            self.trust_fixture(p, None)
+            p.wall = datetime.datetime.now(datetime.UTC) + datetime.timedelta(hours=3)
             p.choose(0, 0, 1)
-            self.assertIn("I17TLS", p.notice)
-            self.assertEqual(p.slots, (2, 2))
-            self.assertFalse(p.timer or p.wire)
-            self.assertEqual(len(p.used), 1)
-        p = self.app(files={TLS: card})
-        p.wall = p.wall.replace(year=2010)
+            p.tick()
+            p.dns()
+            p.tick()
+            p.connected(443)
+            p.channel = server.connect()
+            p.drain()
+            server.verify()
+            self.assertEqual(server.sni, [PRESETS[0]])
+            self.assertEqual(server.requests, [])
+            self.assertNotIn(b"GET /", p.wire)
+            self.assertFalse(p.output or p.timer or p.sd_checks)
+            self.assertIn("сертификат", p.notice)
+            self.assertEqual(p.close_calls, 1)
+
+    def test_internal_tls_preconditions(self):
+        for fault, hint in (
+            ("clock", "часы"),
+            ("public", "установку"),
+            ("short", "память"),
+            ("foreign", "память"),
+        ):
+            with self.subTest(fault=fault):
+                p = self.app(card=False)
+                if fault == "clock":
+                    p.wall = p.wall.replace(year=2010)
+                if fault == "public":
+                    p.cpu.mem_write(BOOT, bytes(80))
+                if fault == "short":
+                    p.short = True
+                if fault == "foreign":
+                    p.files[SESSIONS[0]] = b"unrelated"
+                p.choose(0, 0, 1)
+                p.tick()
+                self.assertIn(hint, p.notice)
+                self.assertEqual(p.slots, (2, 2))
+                self.assertFalse(p.timer or p.wire or p.sd_checks or p.fd)
+                self.assertEqual(len(p.used), 1)
+                if fault == "foreign":
+                    self.assertEqual(p.files, {SESSIONS[0]: b"unrelated"})
+
+    def test_fresh_sessions_and_recovery(self):
+        p = self.app(card=False)
         p.choose(0, 0, 1)
-        self.assertIn("часы", p.notice)
-        self.assertEqual(radio.validate(p.files[TLS]), 1)
-        p.wall = CLOCK
-        p.short = True
-        p.choose(0, 1)
-        self.assertIn("I17TLS", p.notice)
-        self.assertFalse(p.timer or p.wire)
+        p.tick()
+        state = p.files[SESSIONS[0]]
+        self.assertEqual(state[16:64], p.files[SESSIONS[1]][16:64])
+        self.assertNotEqual(state[16:64], bytes(48))
+        p.back()
+        p.back()
+        p.back()
+        self.assertFalse(p.used)
+        # Reopen at the very same wall time with one interrupted copy.
+        p.files[SESSIONS[0]] = state[:56]
+        q = self.app(card=False, files=p.files)
+        q.choose(1, 0, 2)
+        q.tick()
+        self.assertNotEqual(state[16:64], q.files[SESSIONS[0]][16:64])
+        self.assertEqual(q.files[SESSIONS[1]][16:64], q.files[SESSIONS[0]][16:64])
+        self.assertFalse(q.sd_checks)
+        q.back()
+
+    def test_repeated_https_attempts_without_card(self):
+        # Restart the modeled OS between batches. Its message allocator is a
+        # fixed test arena. Only the two journal files persist across boots.
+        files, sessions = {}, set()
+        for _ in range(3):
+            p = self.app(card=False, files=files)
+            p.choose(0)
+            for _ in range(22):
+                p.choose(0, 1)
+                p.tick()
+                left, right = (p.files[name] for name in SESSIONS)
+                self.assertEqual(left[16:64], right[16:64])
+                self.assertNotIn(left[16:64], sessions)
+                sessions.add(left[16:64])
+                self.assertEqual(struct.unpack_from("<I", left, 4)[0], 2 * len(sessions))
+                p.dns(succeed=False)
+                p.tick()
+                self.assertEqual(p.screen, ACTIONS)
+                self.assertFalse(p.timer)
+            p.back()
+            p.back()
+            self.assertFalse(p.used)
+            self.assertFalse(p.sd_checks)
+            self.assertEqual(set(p.files), set(SESSIONS))
+            files = p.files
+        self.assertEqual(len(sessions), 66)
+
+    def test_local_settings_survive_reopening(self):
+        p = self.app(card=False)
+        p.choose(3)
+        self.assertEqual(p.rows[3], "Часы UTC +3")
+        p.choose(0, 3, 3)
+        self.assertEqual((p.rows[0], p.rows[3]), ("Громкость 3", "Часы UTC +5"))
+        self.assertFalse(p.files)
+        p.back()
+        self.assertEqual(set(p.files), {LIST1})
+        q = self.app(card=False, files=p.files)
+        q.choose(3)
+        self.assertEqual((q.rows[0], q.rows[3]), ("Громкость 3", "Часы UTC +5"))
+        q.choose(1, 1)
+        q.choose(3)
+        self.assertEqual((q.rows[0], q.rows[3]), ("Громкость 3", "Часы UTC +5"))
+        q.choose(*([3] * 10))
+        self.assertEqual(q.rows[3], "Часы UTC -12")
+        q.back()
+        self.assertFalse(q.sd_checks)
 
     def test_disable_and_abort(self):
         p = self.app()
@@ -716,8 +831,8 @@ class Radio(unittest.TestCase):
         self.assertEqual(p.slots, (2, 2))
         self.assertEqual(len(p.used), 1)
 
-    def test_no_card_or_invalid_catalog(self):
-        for files, card in (({}, False), ({LIST0: b"unrelated"}, True)):
+    def test_unrelated_file_never_overwritten(self):
+        for files, card in (({LIST1: b"unrelated"}, False), ({LIST0: b"unrelated"}, True)):
             p = self.app(card=card, files=files.copy(), english=True)
             p.choose(2)
             p.edit(0, None)
@@ -746,14 +861,26 @@ class Radio(unittest.TestCase):
         self.assertEqual(len(p.rows), 11)
         self.assertNotIn("+ Станция", p.rows)
         self.assertEqual(p.rows[-1], "Настройки")
+        # Simulate interruption of the last station save before changing
+        # volume. A setting change is another catalog revision.
+        f = p.files.copy()
+        f[LIST0] = f[LIST0][:50]
         p.choose(10, 0)
         self.assertIn("3", p.rows[0])
         p.back()
-        f = p.files.copy()
-        f[LIST0] = f[LIST0][:50]
+        current = self.app(files=p.files)
+        self.assertIn("Ст 9", current.rows)
+        current.choose(10)
+        self.assertEqual(current.rows[0], "Громкость 3")
         q = self.app(files=f)
         self.assertIn("Ст 8", q.rows)
         self.assertNotIn("Ст 9", q.rows)
+        q.choose(9)
+        q.edit(0, "Замена")
+        q.edit(1, "https://s.invalid/retry")
+        q.choose(2)
+        self.assertEqual(q.notice, "Сохранено")
+        self.assertEqual(self.app(files=f).rows[9], "Замена")
 
 
 if __name__ == "__main__":

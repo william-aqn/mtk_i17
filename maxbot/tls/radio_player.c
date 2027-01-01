@@ -23,7 +23,7 @@ struct player {
     u8 *stack, *work, *block[2];
     void *waiting;
     unsigned wait_kind, ticks, size, audio_ticks;
-    int rc, error;
+    int rc, error, zone;
     u8 index, busy, pending, listening, running, cancel, resumed, done;
 };
 _Static_assert(offsetof(struct player, port) == 0 && sizeof(struct flow) == 16, "Flow ABI");
@@ -35,8 +35,12 @@ void radio_body(struct flow *flow)
     struct player *p = flow->owner;
     if (p->bot)
         p->rc = vault_execute(p->work, &p->port, p->bot, &p->info);
-    else
-        p->rc = radio_execute(p->work, &p->port, &p->task, &p->info);
+    else {
+        if (p->trust)
+            p->rc = radio_prepare(p->work, &p->port, p->trust, p->zone);
+        if (!p->rc)
+            p->rc = radio_execute(p->work, &p->port, &p->task, &p->info);
+    }
 }
 static struct radio_view *view(void)
 {
@@ -288,7 +292,7 @@ static int play(struct radio_view *s, struct player *p)
     p->audio_ticks = 0;
     int rc = MMI(0x15e881, int, const void *, unsigned, unsigned, unsigned, void (*)(int, void *),
                  void *, unsigned, unsigned)(p->block[p->index], p->size, p->task.codec, 2,
-                                             complete, p, 0xc0 | s->volume, route);
+                                             complete, p, 0xc0 | s->stations.volume, route);
     if (rc) {
         p->busy = 0;
         return RADIO_AUD;
@@ -419,9 +423,9 @@ int radio_start(struct radio_view *s, const char *url, int plain)
             rc = MX_MEMORY;
             goto failed;
         }
-        rc = radio_prepare(p->trust, &p->port, endpoint.host);
-        if (rc)
-            goto failed;
+        memset(p->trust, 0, sizeof(*p->trust));
+        p->trust->taken = RADIO_SEED;
+        p->zone = s->stations.zone;
     }
     START_TIMER();
     return 0;

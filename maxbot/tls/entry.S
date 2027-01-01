@@ -89,3 +89,4 @@ lcd_entry:
 
 .org 0x100
 worker vault_execute, vault_run
+worker radio_prepare, radio_provision

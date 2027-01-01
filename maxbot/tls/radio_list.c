@@ -1,9 +1,9 @@
-/* The ROM presets always work without a station file. User changes go
- * only to the owner's removable card, in two alternating records. */
+/* Both station list records live in the internal filesystem. */
 #include "radio.h"
 #include <string.h>
 
 #define CATALOG_MAGIC 0x31524449u
+_Static_assert(sizeof(struct catalog) == 1496, "Radio catalog size");
 static const struct station preset[] = {
     {u"Детское радио", "https://gpm.hostingradio.ru/detifm32.aacp", 0},
     {u"ROCK FM, Москва", "https://nashe1.hostingradio.ru/rock-64.mp3", 0},
@@ -13,6 +13,8 @@ void radio_defaults(struct catalog *c)
 {
     memset(c, 0, sizeof(*c));
     c->magic = CATALOG_MAGIC;
+    c->volume = 2;
+    c->zone = 3;
     c->count = sizeof(preset) / sizeof(*preset);
     memcpy(c->item, preset, sizeof(preset));
 }
@@ -48,7 +50,8 @@ int radio_name(text p)
 }
 static int valid(const struct catalog *c)
 {
-    if (c->magic != CATALOG_MAGIC || c->count > RADIO_LIMIT)
+    if (c->magic != CATALOG_MAGIC || c->count > RADIO_LIMIT || c->reserved || c->zone < -12 ||
+        c->zone > 14 || !c->volume || c->volume > 5)
         return 0;
     for (unsigned j = 0; j < c->count; ++j) {
         struct endpoint ep;
@@ -64,10 +67,8 @@ int radio_card(void)
 }
 static int open_list(unsigned i, unsigned mode)
 {
-    u16 name[] = u"E:\\I17RAD0.DAT";
-    name[0] = radio_card();
-    name[9] += (u16)i;
-    return name[0] ? FS_OPEN(name, mode) : -1;
+    static const u16 file[2][16] = {u"Z:\\@I17R0.DAT", u"Z:\\@I17R1.DAT"};
+    return FS_OPEN(file[i], mode);
 }
 static int slot(unsigned i, struct catalog *c)
 {
@@ -75,14 +76,18 @@ static int slot(unsigned i, struct catalog *c)
     if (fd < 0)
         return fd == -9 ? 0 : -1;
     u32 n = 0, actual = 0;
-    int rc = FS_SIZE(fd, &n) >= 0 && n == sizeof(*c) && FS_READ(fd, c, n, &actual) >= 0 &&
-             actual == n && c->check == checksum(c) && c->revision && (c->revision & 1) == i &&
-             valid(c);
-    return FS_CLOSE(fd) >= 0 && rc ? 1 : -1;
+    int rc = FS_SIZE(fd, &n) >= 0 && n >= 4 && n <= sizeof(*c) && FS_READ(fd, c, n, &actual) >= 0 &&
+             actual == n;
+    if (FS_CLOSE(fd) < 0 || !rc || c->magic != CATALOG_MAGIC)
+        return -1;
+    /* A short write may be repaired only in our own inactive slot. */
+    if (n != sizeof(*c) || c->check != checksum(c) || !c->revision || (c->revision & 1) != i)
+        return -2;
+    return valid(c) ? 1 : -1;
 }
 int radio_load(struct catalog *c)
 {
-    struct catalog *temp = ALLOC(sizeof(*c));
+    struct catalog *temp = ALLOC(sizeof(*temp));
     int a = slot(0, c), b = temp ? slot(1, temp) : -1;
     if (b == 1 && (a != 1 || temp->revision > c->revision))
         memcpy(c, temp, sizeof(*c));
@@ -95,7 +100,7 @@ int radio_load(struct catalog *c)
 }
 int radio_save(struct catalog *c)
 {
-    if (!valid(c) || c->revision == 0xffffffffu || !radio_card())
+    if (!valid(c) || c->revision == 0xffffffffu)
         return 0;
     struct catalog *tmp = ALLOC(sizeof(*tmp));
     if (!tmp)
@@ -103,7 +108,7 @@ int radio_save(struct catalog *c)
     u32 prev = c->revision, next = prev + 1, i = next & 1;
     int done = 0;
     int a = slot(i, tmp);
-    if (a < 0 || (a == 1 && tmp->revision >= prev))
+    if (a == -1 || (a == 1 && tmp->revision >= prev))
         goto out;
     int b = slot(i ^ 1, tmp);
     if (prev ? (b != 1 || tmp->revision != prev || tmp->check != c->check) : b != 0)

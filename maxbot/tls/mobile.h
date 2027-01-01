@@ -63,5 +63,7 @@ void bot_stop(struct view *);
 void bot_finish(struct view *, int);
 int bot_sms_receive(const u8 *, unsigned);
 int vault_execute(void *, struct mx_port *, struct view *, struct mx_info *);
-unsigned local_utc(int zone);
-int burn_block(const u16 *, int, unsigned, unsigned);
+#define INITIAL ((const u8 *)0x1010af10u)
+int handset_ready(void);
+int handset_tag(void *, unsigned, int);
+int handset_random(struct radio_trust *, u8 *, u32, u32, u32, struct setup *);

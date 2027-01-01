@@ -32,6 +32,9 @@ class Release(unittest.TestCase):
         self.assertNotIn("recovery_check.py", menu)
         self.assertIn("-m firmware_i17.verify", menu)
         self.assertIn("-m firmware_i17.screenshot", menu)
+        self.assertNotIn("Интернет-радио", menu)
+        self.assertNotIn("firmware_i17.radio", menu)
+        self.assertNotIn("firmware_i17/radio.py", self.package)
 
     def test_public_fresh_install_and_restore_keep_device_data(self):
         # The public template has FF instead of individualized storage.

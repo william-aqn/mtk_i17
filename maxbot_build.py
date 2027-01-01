@@ -20,6 +20,12 @@ SOURCE_SHA256 = "392215e5e4846df04e2f4c4516079303bd73edde837d8f3e68fb4d4d7ddf012
 OWN = HERE / "maxbot/tls"
 MAX_CA = HERE / "deps" / "I17MAX.CER"
 MAX_CA_SHA = "d26d2d0231b7c39f92cc738512ba54103519e4405d68b5bd703e9788ca8ecf31"
+RADIO_CA = {
+    "ISRGRootX1": "96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6",
+    "ISRGRootX2": "69729b8e15a86efc177a57afb7171dfc64add28c2fca8cf1507e34453ccb1470",
+    "GTSRootR1": "d947432abde7b7fa90fc2e6b59101b1280e0e1c7e4e40fa3c6887fff57a7f4cf",
+    "GTSRootR4": "349dfa4058c5e263123b398ae795573c4e1313c83fe68f93556cd5e8031b3c7d",
+}
 ENTRY = BASE + TLS_START + 1
 RADIO_EXECUTE = ENTRY + 0x60
 RADIO_OPEN = ENTRY + 0xE0
@@ -113,14 +119,37 @@ def support_ru_numeric_names(module: Path):
     src.write_bytes(code.replace(anchor, rule + anchor).encode("utf8"))
 
 
+def radio_roots():
+    roots = []
+    for name, digest in RADIO_CA.items():
+        cert = (HERE / "deps" / (name + ".CER")).read_bytes()
+        check(hashlib.sha256(cert).hexdigest() == digest, "Radio root DER " + name)
+        roots.append(cert)
+    check(sum(map(len, roots)) <= 4096, "Radio root limit")
+    return roots
+
+
 @lru_cache(maxsize=1)
 def compile_worker(llvm=DEFAULT_LLVM):
+    return link_worker(llvm)
+
+
+def link_worker(llvm=DEFAULT_LLVM, *, link_report=None):
     with tempfile.TemporaryDirectory(prefix="i17-max-") as directory:
         work = Path(directory)
         ca = MAX_CA.read_bytes()
         check(len(ca) == 1478 and hashlib.sha256(ca).hexdigest() == MAX_CA_SHA, "MAX root DER")
         (work / "max_ca.h").write_text(
             "static const unsigned char max_ca[] = {" + ",".join(map(str, ca)) + "};\n",
+            encoding="ascii",
+        )
+        certs = radio_roots()
+        (work / "radio_ca.h").write_text(
+            "static const unsigned char radio_ca[] = {"
+            + ",".join(map(str, b"".join(certs)))
+            + "};\nstatic const unsigned short radio_sizes[] = {"
+            + ",".join(str(len(c)) for c in certs)
+            + "};\n",
             encoding="ascii",
         )
         m = extract(work)
@@ -220,10 +249,12 @@ def compile_worker(llvm=DEFAULT_LLVM):
         )
         (merged,) = work.glob("merged.*.opt.bc")
         run("clang.exe", *flags, "-fno-lto", "-c", merged, "-o", "merged.o")
+        map_flags = ["-Map=worker.map"] if link_report is not None else []
         run(
             "ld.lld.exe",
             "--gc-sections",
             *exports,
+            *map_flags,
             "-T",
             OWN / "layout.ld",
             *native,
@@ -231,6 +262,9 @@ def compile_worker(llvm=DEFAULT_LLVM):
             "-o",
             "worker.elf",
         )
+        if link_report is not None:
+            before_lto = run("llvm-nm.exe", "-A", "-P", "--defined-only", *objects)
+            link_report((work / "worker.map").read_text(encoding="utf-8"), before_lto)
         check(
             not run("llvm-nm.exe", "--undefined-only", "worker.elf").strip(),
             "Unresolved TLS symbol",
@@ -256,7 +290,9 @@ def compile_worker(llvm=DEFAULT_LLVM):
         check(
             0 < len(result) <= TLS_END - TLS_START
             and b"platform-api2.max.ru\0" in result
-            and result.count(ca) == 1,
+            and result.count(ca) == 1
+            and result.count(b"".join(certs)) == 1
+            and "I17TLS.DAT".encode("utf-16le") not in result,
             "ARM module size or MAX origin",
         )
         return result

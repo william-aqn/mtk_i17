@@ -6,6 +6,13 @@
 #include <mbedtls/x509_crt.h>
 #include <psa/crypto.h>
 #include <string.h>
+#include "radio_ca.h"
+
+void radio_roots(struct mx_port *p)
+{
+    p->root = radio_ca;
+    p->root_len = sizeof(radio_ca);
+}
 
 static int send_record(void *context, const unsigned char *buf, size_t count)
 {
@@ -53,12 +60,33 @@ int mx_tls_host(const char *host, struct mx_info *info, mx_action action, void *
         result = MX_RNG;
         goto done;
     }
-    ret = mbedtls_x509_crt_parse_der_nocopy(&ca, p->root, p->root_len);
-    if (ret || !mbedtls_x509_crt_get_ca_istrue(&ca) ||
-        mbedtls_x509_crt_check_key_usage(&ca, MBEDTLS_X509_KU_KEY_CERT_SIGN)) {
-        result = MX_TRUST;
-        goto done;
+    /* Only the radio's built-in table has multiple anchors. A MAX import
+     * remains a single certificate, isolated from the radio trust store. */
+    if (p->root == radio_ca) {
+        if (p->token || !strcmp(host, MAX_HOST) || p->root_len != sizeof(radio_ca)) {
+            result = MX_TRUST;
+            goto done;
+        }
+        const unsigned char *ptr = radio_ca;
+        for (unsigned i = 0; i < sizeof(radio_sizes) / sizeof(*radio_sizes); ++i) {
+            ret = mbedtls_x509_crt_parse_der_nocopy(&ca, ptr, radio_sizes[i]);
+            if (ret)
+                break;
+            ptr += radio_sizes[i];
+        }
+    } else {
+        ret = mbedtls_x509_crt_parse_der_nocopy(&ca, p->root, p->root_len);
+        if (!ret && ca.raw.len != p->root_len) {
+            result = MX_TRUST;
+            goto done;
+        }
     }
+    for (const mbedtls_x509_crt *c = &ca; c; c = c->next)
+        if (ret || !mbedtls_x509_crt_get_ca_istrue(c) ||
+            mbedtls_x509_crt_check_key_usage(c, MBEDTLS_X509_KU_KEY_CERT_SIGN)) {
+            result = MX_TRUST;
+            goto done;
+        }
     ret = mbedtls_ssl_config_defaults(&cfg, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM,
                                       MBEDTLS_SSL_PRESET_DEFAULT);
     if (ret)
