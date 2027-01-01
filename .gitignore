@@ -1,0 +1,27 @@
+/private/
+/images/
+*.region
+I17TLS.DAT
+I17RAD?.DAT
+I17MAX?.DAT
+@I17*.DAT
+@I17*.CER
+I17*.TMP
+*.raw
+*.zip
+*.bin
+*.[vV][cC][fF]
+!/cells/I17GSM.BIN
+
+# Only the public release and its clean factory template belong in dist.
+/dist/*
+!/dist/i17-Air-V315-????????????-????????.zip
+!/dist/i17-Air-V315-????????????-????????.zip.sha256
+!/dist/V315-factory-clean.bin
+!/dist/V315-factory-clean.sha256
+
+*.part
+*.obj
+*.o
+*.exe
+__pycache__/

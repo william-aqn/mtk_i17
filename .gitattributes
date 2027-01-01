@@ -1,0 +1,9 @@
+# Keep the checked-out release inputs reproducible on Windows.
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bin binary
+*.BIN binary
+*.zip binary
+*.bz2 binary
+*.CER binary
+*.gif binary
